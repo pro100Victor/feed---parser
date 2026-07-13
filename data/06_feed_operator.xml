@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Пример фида туроператора. Задача: привести к единому внутреннему формату,
+     провалидировать и отбраковать некорректные записи (см. комментарии). -->
+<feed operator="PegasTouristik" generated="2026-06-28T03:15:00+03:00" currency="RUB">
+  <offers>
+    <offer id="PT-77001">
+      <hotel code="RIXPB" name="Rixos Premium Belek" stars="5"/>
+      <country>Турция</country>
+      <region>Белек</region>
+      <checkin>2026-08-10</checkin>
+      <nights>7</nights>
+      <board>UAI</board>
+      <adults>2</adults>
+      <children>0</children>
+      <price>289900</price>
+    </offer>
+    <offer id="PT-77002">
+      <hotel code="DELIL" name="Delphin Imperial Lara" stars="5"/>
+      <country>Турция</country>
+      <region>Лара</region>
+      <checkin>2026-08-12</checkin>
+      <nights>10</nights>
+      <board>AI</board>
+      <adults>2</adults>
+      <children>1</children>
+      <price>214500</price>
+    </offer>
+    <!-- НЕВАЛИДНО: price отрицательный -> в отчёт об отклонённых -->
+    <offer id="PT-77003">
+      <hotel code="TITBL" name="Titanic Beach Lara" stars="5"/>
+      <country>Турция</country>
+      <region>Лара</region>
+      <checkin>2026-08-15</checkin>
+      <nights>7</nights>
+      <board>AI</board>
+      <adults>2</adults>
+      <children>0</children>
+      <price>-100</price>
+    </offer>
+    <!-- НЕВАЛИДНО: пустой checkin и nights=0 -->
+    <offer id="PT-77004">
+      <hotel code="NIRCO" name="Nirvana Cosmopolitan" stars="5"/>
+      <country>Турция</country>
+      <region>Кемер</region>
+      <checkin></checkin>
+      <nights>0</nights>
+      <board>UAI</board>
+      <adults>2</adults>
+      <children>2</children>
+      <price>176300</price>
+    </offer>
+  </offers>
+</feed>

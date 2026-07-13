@@ -1,0 +1,6 @@
+offer_id;hotel_code;hotel_name;stars;country;region;checkin;nights;board;adults;children;price;currency
+AN-51001;STAQM;Steigenberger Aqua Magic;5;Египет;Хургада;2026-09-01;7;AI;2;0;134200;RUB
+AN-51002;SUNGB;Sunrise Garden Beach Resort;5;Египет;Хургада;2026-09-03;10;UAI;2;1;168900;RUB
+AN-51003;STAQM;Steigenberger Aqua Magic;5;Египет;Хургада;2026-09-01;7;AI;2;0;134200;RUB
+AN-51004;COINV;Coral Sea Holiday;4;Египет;Шарм-эль-Шейх;2026-09-05;;AI;2;0;98700;RUB
+AN-51005;ROY;Royal;;Египет;Хургада;2026-09-07;7;XX;2;0;abc;RUB

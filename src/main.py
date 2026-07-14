@@ -1,316 +1,279 @@
-import os
-import uuid
+import json
 import shutil
-import glob
+import uuid
+from datetime import datetime
+from pathlib import Path
 from typing import List
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks
-from fastapi.responses import JSONResponse, FileResponse
-from datetime import datetime
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 
-# Импортируем наши модули
-from .models import ProcessResult, ErrorResponse, UploadResponse
-from .parser import parse_file
-from .normalizer import normalize
-from .validator import validate_offer
 from .duplicate_checker import find_duplicates
-from .report_writer import write_valid_offers, write_rejected_offers, write_summary
+from .models import Offer, ProcessResult, UploadResponse
+from .normalizer import normalize
+from .parser import parse_file
+from .report_writer import (
+    write_rejected_offers,
+    write_summary,
+    write_valid_offers,
+)
+from .validator import validate_offer
 
-# FastAPI() - создает экземпляр приложения
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+UPLOAD_DIR = BASE_DIR / "uploads"
+OUTPUT_DIR = BASE_DIR / "output"
+ALLOWED_EXTENSIONS = {".csv", ".xml"}
+
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
 app = FastAPI(
     title="Feed Parser API",
     description="Парсер и нормализация фидов туроператоров",
-    version="1.0.0"
+    version="1.1.0",
 )
 
-# Создаем папки, если их нет
-os.makedirs("uploads", exist_ok=True)
-os.makedirs("output", exist_ok=True)
 
-# Разрешенные расширения
-allowed_extensions = {'.csv', '.xml'}
+def validate_file_id(file_id: str) -> str:
+    """Проверяет UUID и возвращает его в едином формате."""
+
+    try:
+        return str(uuid.UUID(file_id))
+    except (TypeError, ValueError, AttributeError):
+        raise HTTPException(status_code=400, detail="Некорректный file_id")
 
 
 @app.get("/")
 async def root():
-    """Корневой эндпоинт. Возвращает информацию о сервисе и список доступных эндпоинтов"""
+    """Возвращает сведения о сервисе и список основных адресов API."""
+
     return {
         "service": "Feed Parser API",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "endpoints": {
             "/": "Информация о сервисе",
-            "/health": "Проверка здоровья",
+            "/health": "Проверка состояния",
             "/upload": "Загрузить файл (POST)",
-            "/process/{file_id}": "Обработать загруженный файл (POST)",
-            "/result/{file_id}": "Получить результат обработки (GET)",
+            "/process/{file_id}": "Обработать файл (POST)",
+            "/result/{file_id}": "Получить итог (GET)",
             "/download/{file_type}/{file_id}": "Скачать отчет (GET)",
-            "/docs": "Swagger документация"
-        }
+            "/file/{file_id}": "Удалить файл и отчеты (DELETE)",
+            "/docs": "Swagger-документация",
+        },
     }
 
 
 @app.get("/health")
 async def health():
-    """
-    Проверка здоровья сервиса. Используется для мониторинга, проверяет:
-    - Статус сервера
-    - Наличие папок uploads и output
-    - Текущее время
-    """
+    """Проверяет, что сервер и рабочие папки доступны."""
+
     return {
         "status": "healthy",
         "timestamp": datetime.now().isoformat(),
-        "uploads_dir": os.path.exists("uploads"),
-        "output_dir": os.path.exists("output")
+        "uploads_dir": UPLOAD_DIR.exists(),
+        "output_dir": OUTPUT_DIR.exists(),
     }
 
 
 @app.post("/upload", response_model=UploadResponse)
 async def upload_file(file: UploadFile = File(...)):
-    """Загрузить файл для обработки"""
-    extension = os.path.splitext(file.filename)[1].lower()
+    """Проверяет формат и сохраняет один CSV- или XML-файл."""
 
-    if extension not in allowed_extensions:
-        # HTTPException - ошибка HTTP с кодом 400 (Bad Request)
+    original_filename = Path((file.filename or "").replace("\\", "/")).name
+    extension = Path(original_filename).suffix.lower()
+
+    if not original_filename or extension not in ALLOWED_EXTENSIONS:
+        allowed = ", ".join(sorted(ALLOWED_EXTENSIONS))
         raise HTTPException(
             status_code=400,
-            detail=f"Неподдерживаемый формат. Разрешены: {', '.join(allowed_extensions)}"
+            detail=f"Неподдерживаемый формат. Разрешены: {allowed}",
         )
 
-    # Генерируем уникальный ID
-    # uuid.uuid4() - создает случайный уникальный идентификатор
     file_id = str(uuid.uuid4())
-
-    # Сохраняем файл с уникальным именем
-    file_path = f"uploads/{file_id}_{file.filename}"
+    file_path = UPLOAD_DIR / f"{file_id}_{original_filename}"
 
     try:
-        # Открываем файл для записи в бинарном режиме
-        with open(file_path, "wb") as buffer:
-            # shutil.copyfileobj() - копирует содержимое файла
-            # file.file - объект загруженного файла
+        with file_path.open("wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-    except Exception as e:
+    except Exception as error:
+        file_path.unlink(missing_ok=True)
         raise HTTPException(
             status_code=500,
-            detail=f"Ошибка сохранения файла: {e}"
+            detail=f"Ошибка сохранения файла: {error}",
         )
 
-    # Получаем размер файла
-    file_size = os.path.getsize(file_path)
-
-    # Возвращаем ответ
     return UploadResponse(
         message="Файл успешно загружен",
-        file_id = file_id,
-        filename=file.filename,
-        file_size=file_size,
+        file_id=file_id,
+        filename=original_filename,
+        file_size=file_path.stat().st_size,
         status="uploaded",
-        result=None
+        result=None,
     )
 
 
-@app.post("/process/{file_id}")
+@app.post("/process/{file_id}", response_model=ProcessResult)
 async def process_file(file_id: str):
-    """
-    Обработать загруженный файл
+    """Запускает всю цепочку обработки и формирует три отчета."""
 
-    Шаги обработки:
-    1. Найти файл по ID
-    2. Распарсить (CSV или XML)
-    3. Нормализовать данные
-    4. Проверить качество (валидация)
-    5. Удалить дубликаты
-    6. Создать отчеты
-    7. Вернуть результат
-    """
-    # Ищем файл в папке uploads
-    # glob.glob() - ищет файлы по шаблону
-    files = glob.glob(f"uploads/{file_id}_*")
+    file_id = validate_file_id(file_id)
+    uploaded_files = sorted(UPLOAD_DIR.glob(f"{file_id}_*"))
 
-    if not files:
+    if not uploaded_files:
         raise HTTPException(
             status_code=404,
-            detail=f"Файл с ID {file_id} не найден"
+            detail=f"Файл с ID {file_id} не найден",
         )
 
-    file_path = files[0]
-    filename = os.path.basename(file_path)
+    file_path = uploaded_files[0]
+    original_filename = file_path.name.removeprefix(f"{file_id}_")
 
     try:
-        # 1. Парсим файл
-        # parse_file() - функция из parser.py
         raw_offers = parse_file(file_path)
         total_read = len(raw_offers)
 
         if total_read == 0:
             raise HTTPException(
                 status_code=400,
-                detail="Файл пуст или не содержит данных"
+                detail="Файл пуст или не содержит данных",
             )
 
-        # 2. Нормализуем
-        # normalize() - из normalizer.py
         normalized_offers = normalize(raw_offers)
-
-        # 3. Валидируем
-        valid_offers = []
+        valid_offers: List[Offer] = []
         rejected_offers = []
 
-        for offer in normalized_offers:
-            # validate_offer() - из validator.py
-            is_valid, errors = validate_offer(offer)
+        for offer_data in normalized_offers:
+            offer_dto, errors = validate_offer(offer_data)
 
-            if is_valid:
-                valid_offers.append(offer)
+            if offer_dto is not None:
+                valid_offers.append(offer_dto)
             else:
-                # Добавляем ошибки в запись
-                offer_copy = offer.copy()
-                offer_copy['_errors'] = '; '.join(errors)
-                rejected_offers.append(offer_copy)
+                rejected_offer = offer_data.copy()
+                rejected_offer["_errors"] = "; ".join(errors)
+                rejected_offers.append(rejected_offer)
 
-        # 4. Убираем дубли
-        # find_duplicates() - из duplicate_checker.py
         unique_offers, duplicates = find_duplicates(valid_offers)
 
-        # Добавляем дубликаты в отклоненные
-        for dup in duplicates:
-            dup_copy = dup.copy()
-            reason = dup_copy.pop('_duplicate_reason', 'Дубликат')
-            dup_copy['_errors'] = reason
-            rejected_offers.append(dup_copy)
+        for duplicate in duplicates:
+            reason = duplicate.pop("_duplicate_reason", "Дубликат")
+            duplicate["_errors"] = reason
+            rejected_offers.append(duplicate)
 
-        # 5. Сохраняем отчеты
-        # Используем file_id как базовое имя
-        base_name = f"{file_id}_{os.path.splitext(filename)[0]}"
+        base_name = f"{file_id}_{Path(original_filename).stem}"
+        valid_path = write_valid_offers(
+            unique_offers,
+            str(OUTPUT_DIR),
+            base_name,
+        )
+        rejected_path = write_rejected_offers(
+            rejected_offers,
+            str(OUTPUT_DIR),
+            base_name,
+        )
 
-        write_valid_offers(unique_offers, "output", base_name)
-        write_rejected_offers(rejected_offers, "output", base_name)
-
-        # Статистика по источникам
         sources = {
-            "csv": sum(1 for o in raw_offers if o.get('source') == 'csv'),
-            "xml": sum(1 for o in raw_offers if o.get('source') == 'xml')
+            "csv": sum(1 for offer in raw_offers if offer.get("source") == "csv"),
+            "xml": sum(1 for offer in raw_offers if offer.get("source") == "xml"),
         }
-
-        write_summary(
+        summary_path = write_summary(
             file_id=file_id,
             total_read=total_read,
             valid_count=len(unique_offers),
             rejected_count=len(rejected_offers),
             duplicate_count=len(duplicates),
             sources=sources,
-            output_dir="output",
-            base_name=base_name
+            output_dir=str(OUTPUT_DIR),
+            base_name=base_name,
         )
 
-        # Формируем результат
-        result = ProcessResult(
-            filename=filename,
+        success_rate = f"{(len(unique_offers) / total_read * 100):.1f}%"
+        return ProcessResult(
+            filename=original_filename,
             total_read=total_read,
             valid_count=len(unique_offers),
             rejected_count=len(rejected_offers),
             duplicate_count=len(duplicates),
-            success_rate=f"{(len(unique_offers) / total_read * 100):.1f}%" if total_read > 0 else "0%",
+            success_rate=success_rate,
             status="OK" if len(unique_offers) == total_read else "Есть ошибки",
-            valid_file=f"valid_offers_{base_name}.json",
-            rejected_file=f"rejected_offers_{base_name}.csv",
-            summary_file=f"summary_{base_name}.json",
-            timestamp=datetime.now().isoformat()
+            valid_file=valid_path.name,
+            rejected_file=rejected_path.name,
+            summary_file=summary_path.name,
+            timestamp=datetime.now().isoformat(),
         )
-
-        return result
-
     except HTTPException:
-        # Перевыбрасываем HTTP ошибки
         raise
-    except Exception as e:
+    except Exception as error:
         raise HTTPException(
             status_code=500,
-            detail=f"Ошибка обработки: {str(e)}"
+            detail=f"Ошибка обработки: {error}",
         )
 
 
 @app.get("/result/{file_id}")
 async def get_result(file_id: str):
-    """Получить результат обработки файла"""
-    # Ищем summary файл
-    summary_files = glob.glob(f"output/summary_{file_id}_*.json")
+    """Возвращает summary для уже обработанного файла."""
+
+    file_id = validate_file_id(file_id)
+    summary_files = sorted(OUTPUT_DIR.glob(f"summary_{file_id}_*.json"))
 
     if not summary_files:
         raise HTTPException(
             status_code=404,
-            detail=f"Результаты для файла {file_id} не найдены"
+            detail=f"Результаты для файла {file_id} не найдены",
         )
 
-    # Читаем и возвращаем содержимое
-    with open(summary_files[0], 'r', encoding='utf-8') as f:
-        import json
-        data = json.load(f)
-
-    return data
+    with summary_files[0].open("r", encoding="utf-8") as file:
+        return json.load(file)
 
 
 @app.get("/download/{file_type}/{file_id}")
 async def download_file(file_type: str, file_id: str):
-    """
-    Скачать отчет
+    """Отдает один из отчетов: valid, rejected или summary."""
 
-    Типы файлов:
-    - valid: валидные записи (JSON)
-    - rejected: отклоненные записи (CSV)
-    - summary: статистика (JSON)
-    """
-    # Определяем шаблон поиска
-    if file_type == 'summary':
-        pattern = f"output/summary_{file_id}_*.json"
-    else:
-        pattern = f"output/{file_type}_offers_{file_id}_*.{'json' if file_type == 'valid' else 'csv'}"
+    file_id = validate_file_id(file_id)
+    patterns = {
+        "valid": f"valid_offers_{file_id}_*.json",
+        "rejected": f"rejected_offers_{file_id}_*.csv",
+        "summary": f"summary_{file_id}_*.json",
+    }
 
-    # Ищем файлы
-    files = glob.glob(pattern)
+    if file_type not in patterns:
+        raise HTTPException(
+            status_code=400,
+            detail="file_type должен быть valid, rejected или summary",
+        )
 
+    files = sorted(OUTPUT_DIR.glob(patterns[file_type]))
     if not files:
         raise HTTPException(
             status_code=404,
-            detail=f"Файл типа {file_type} для ID {file_id} не найден"
+            detail=f"Файл типа {file_type} для ID {file_id} не найден",
         )
 
-    # Возвращаем файл
-    return FileResponse(
-        files[0],
-        filename=os.path.basename(files[0])
-    )
+    return FileResponse(files[0], filename=files[0].name)
 
 
 @app.delete("/file/{file_id}")
 async def delete_file(file_id: str):
-    """Удалить файл и все связанные с ним отчеты"""
+    """Удаляет загруженный файл и все связанные отчеты."""
+
+    file_id = validate_file_id(file_id)
     deleted_files = []
+    related_files = list(UPLOAD_DIR.glob(f"{file_id}_*"))
+    related_files += list(OUTPUT_DIR.glob(f"*_{file_id}_*"))
 
-    # Удаляем загруженный файл
-    uploaded = glob.glob(f"uploads/{file_id}_*")
-    for f in uploaded:
-        os.remove(f)
-        deleted_files.append(f)
-
-    # Удаляем отчеты
-    reports = glob.glob(f"output/*_{file_id}_*")
-    for f in reports:
-        os.remove(f)
-        deleted_files.append(f)
+    for file_path in related_files:
+        file_path.unlink()
+        deleted_files.append(str(file_path))
 
     return {
         "message": f"Удалено {len(deleted_files)} файлов",
-        "deleted_files": deleted_files
+        "deleted_files": deleted_files,
     }
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    # uvicorn.run() - запускает ASGI сервер
-    # host="0.0.0.0" - слушаем все интерфейсы
-    # port=8000 - порт
-    # reload=True - автоматическая перезагрузка при изменениях
-    uvicorn.run(app, host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("src.main:app", host="0.0.0.0", port=8000, reload=True)

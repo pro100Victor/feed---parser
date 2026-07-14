@@ -1,100 +1,120 @@
-import pytest
-import tempfile
-import os
-import sys
+from pathlib import Path
 
-sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
+import pytest
 
 from src.parser import UniversalParser
 
 
-class TestUniversalParser:
-    """Тесты для универсального парсера"""
+@pytest.fixture
+def parser():
+    return UniversalParser()
 
-    @pytest.fixture
-    def parser(self):
-        """Фикстура - создает экземпляр парсера. Фикстура - это функция, которая подготавливает данные для теста"""
-        return UniversalParser()
 
-    @pytest.fixture
-    def csv_file(self):
-        """Создает временный CSV-файл для тестов"""
-        with tempfile.NamedTemporaryFile(
-                mode='w',
-                suffix='.csv',
-                delete=False,
-                encoding='utf-8'
-        ) as f:
-            # Пишем тестовые данные
-            f.write("offer_id;hotel_name;stars;country;region;checkin;nights;board;adults;children;price;currency\n")
-            f.write("AN-51001;Rixos;5;Турция;Белек;2026-09-01;7;AI;2;0;100;RUB\n")
-            f.write("AN-51002;Hilton;4;Турция;Анталья;2026-08-10;5;BB;2;1;80;USD\n")
-        return f.name
+@pytest.fixture
+def csv_file(tmp_path: Path) -> Path:
+    file_path = tmp_path / "offers.csv"
+    file_path.write_text(
+        "offer_id;hotel_code;hotel_name;stars;country;region;checkin;"
+        "nights;board;adults;children;price;currency\n"
+        "AN-51001;RIXPB;Rixos;5;Турция;Белек;2026-09-01;7;AI;2;0;100.50;RUB\n"
+        "AN-51002;HILAN;Hilton;4;Турция;Анталья;2026-08-10;5;BB;2;1;80;USD\n",
+        encoding="utf-8",
+    )
+    return file_path
 
-    @pytest.fixture
-    def xml_file(self):
-        """Создает временный XML-файл"""
-        with tempfile.NamedTemporaryFile(
-                mode='w',
-                suffix='.xml',
-                delete=False,
-                encoding='utf-8'
-        ) as f:
-            f.write('<?xml version="1.0" encoding="UTF-8"?>\n')
-            f.write('<feed operator="PegasTouristik" currency="RUB">\n')
-            f.write('    <offer id="PT-77001">\n')
-            f.write('        <hotel code="RIXPB" name="Rixos Premium" stars="5"/>\n')
-            f.write('        <country>Турция</country>\n')
-            f.write('        <region>Белек</region>\n')
-            f.write('        <checkin>2026-08-10</checkin>\n')
-            f.write('        <nights>7</nights>\n')
-            f.write('        <board>UAI</board>\n')
-            f.write('        <adults>2</adults>\n')
-            f.write('        <children>0</children>\n')
-            f.write('        <price>289900</price>\n')
-            f.write('    </offer>\n')
-            f.write('</feed>\n')
-        return f.name
 
-    def test_parse_csv(self, parser, csv_file):
-        """Тест парсинга CSV"""
-        offers = parser.parse(csv_file)
+@pytest.fixture
+def xml_file(tmp_path: Path) -> Path:
+    file_path = tmp_path / "offers.xml"
+    file_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<feed operator="PegasTouristik" currency="RUB">
+    <offer id="PT-77001">
+        <hotel code="RIXPB" name="Rixos Premium" stars="5"/>
+        <country>Турция</country>
+        <region>Белек</region>
+        <checkin>2026-08-10</checkin>
+        <nights>7</nights>
+        <board>UAI</board>
+        <adults>2</adults>
+        <children>0</children>
+        <price>289900.50</price>
+    </offer>
+</feed>
+""",
+        encoding="utf-8",
+    )
+    return file_path
 
-        # Проверяем количество записей
-        assert len(offers) == 2
 
-        # Проверяем первую запись
-        assert offers[0]['source'] == 'csv'
-        assert offers[0]['operator'] == 'unknown'
-        assert offers[0]['offer_id'] == 'AN-51001'
-        assert offers[0]['hotel_name'] == 'Rixos'
+def test_parse_csv(parser, csv_file):
+    offers = parser.parse(csv_file)
 
-        # Проверяем вторую запись
-        assert offers[1]['offer_id'] == 'AN-51002'
-        assert offers[1]['hotel_name'] == 'Hilton'
+    assert len(offers) == 2
+    assert offers[0]["source"] == "csv"
+    assert offers[0]["operator"] == "unknown"
+    assert offers[0]["offer_id"] == "AN-51001"
+    assert offers[0]["hotel_code"] == "RIXPB"
+    assert offers[0]["hotel_name"] == "Rixos"
+    assert offers[1]["offer_id"] == "AN-51002"
 
-    def test_parse_xml(self, parser, xml_file):
-        """Тест парсинга XML"""
-        offers = parser.parse(xml_file)
 
-        assert len(offers) == 1
-        assert offers[0]['source'] == 'xml'
-        assert offers[0]['operator'] == 'PegasTouristik'
-        assert offers[0]['offer_id'] == 'PT-77001'
-        assert offers[0]['hotel_name'] == 'Rixos Premium'
+def test_parse_xml(parser, xml_file):
+    offers = parser.parse(xml_file)
 
-    def test_parse_unknown_format(self, parser):
-        """Тест на неизвестный формат (должна быть ошибка)"""
-        # Создаем временный .txt файл
-        with tempfile.NamedTemporaryFile(
-                suffix='.txt',
-                delete=False
-        ) as f:
-            # pytest.raises() - проверяет, что возникает исключение
-            with pytest.raises(ValueError, match="Неподдерживаемый формат"):
-                parser.parse(f.name)
+    assert len(offers) == 1
+    assert offers[0]["source"] == "xml"
+    assert offers[0]["operator"] == "PegasTouristik"
+    assert offers[0]["offer_id"] == "PT-77001"
+    assert offers[0]["hotel_name"] == "Rixos Premium"
+    assert offers[0]["price"] == "289900.50"
 
-    def test_parse_file_not_found(self, parser):
-        """Тест на отсутствие файла"""
-        with pytest.raises(FileNotFoundError):
-            parser.parse('non_existent_file.csv')
+
+def test_csv_without_required_column_raises_error(parser, tmp_path):
+    file_path = tmp_path / "missing_hotel_code.csv"
+    file_path.write_text(
+        "offer_id;hotel_name;stars;country;region;checkin;nights;board;"
+        "adults;children;price;currency\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="hotel_code"):
+        parser.parse(file_path)
+
+
+def test_parse_unknown_format(parser, tmp_path):
+    file_path = tmp_path / "offers.txt"
+    file_path.write_text("test", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Неподдерживаемый формат"):
+        parser.parse(file_path)
+
+
+def test_parse_file_not_found(parser, tmp_path):
+    with pytest.raises(FileNotFoundError):
+        parser.parse(tmp_path / "missing.csv")
+
+
+def test_malformed_xml_raises_clear_error(parser, tmp_path):
+    file_path = tmp_path / "broken.xml"
+    file_path.write_text("<feed><offer></feed>", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Ошибка парсинга XML"):
+        parser.parse(file_path)
+
+
+def test_empty_xml_element_becomes_empty_string(parser, tmp_path):
+    file_path = tmp_path / "empty.xml"
+    file_path.write_text(
+        """<feed operator="Test" currency="RUB">
+<offer id="PT-1">
+<hotel code="H1" name="Hotel" stars="5"/>
+<country></country><region>Регион</region><checkin>2026-08-10</checkin>
+<nights>7</nights><board>AI</board><adults>2</adults>
+<children>0</children><price>100</price>
+</offer>
+</feed>""",
+        encoding="utf-8",
+    )
+
+    assert parser.parse(file_path)[0]["country"] == ""
